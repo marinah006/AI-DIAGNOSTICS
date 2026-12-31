@@ -1,6 +1,6 @@
 // app.js - Main Application Controller
 import { supabase } from './supabaseClient.js';
-import { runDiagnosticAnalysis } from './ai-service.js';
+import { runDiagnosticAnalysis, escapeHtml } from './ai-service.js';
 import { payWithPaystack } from './payment.js';
 
 // Application State
@@ -38,6 +38,11 @@ window.switchTab = function(tabName) {
       }
     }
   });
+
+  document.querySelectorAll('[data-tab]').forEach(btn => {
+    btn.toggleAttribute('aria-current', btn.dataset.tab === tabName);
+  });
+  window.scrollTo(0, 0);
 
   if (tabName === 'tickets' && currentUser) loadTickets();
   if (tabName === 'inventory' && currentUser) loadInventory();
@@ -83,12 +88,17 @@ window.triggerAIDiagnosis = async function() {
 
   if (!symptomsText) return alert('Please enter observed symptoms or error codes.');
 
-  outputContainer.innerHTML = `<div class="animate-pulse text-accent font-semibold">Running AI diagnostic engine...</div>`;
+  const runBtn = document.getElementById('run-ai-btn');
+  runBtn.disabled = true;
+  outputContainer.innerHTML = '<p class="loading">Analysing symptoms…</p>';
 
   try {
-    const resultHtml = await runDiagnosticAnalysis(deviceCategory, symptomsText);
-    outputContainer.innerHTML = resultHtml;
-    
+    const { html, demo } = await runDiagnosticAnalysis(deviceCategory, symptomsText);
+    outputContainer.innerHTML = html;
+
+    // Demo results don't use up the guest's free try
+    if (demo) return;
+
     if (currentUser) {
       await supabase.from('diagnostics_log').insert([
         { user_id: currentUser.id, device_category: deviceCategory, symptoms: symptomsText }
@@ -97,7 +107,9 @@ window.triggerAIDiagnosis = async function() {
       incrementGuestDiagnosisCount();
     }
   } catch (err) {
-    outputContainer.innerHTML = `<p class="text-red-500">Diagnostic error: ${err.message}</p>`;
+    outputContainer.innerHTML = `<p class="notice error">Diagnostic error: ${escapeHtml(err.message)}</p>`;
+  } finally {
+    runBtn.disabled = false;
   }
 };
 
@@ -222,11 +234,6 @@ async function handleAuthSubmit(e) {
     const { data, error } = await supabase.auth.signUp({ email, password });
     if (error) return alert(`Registration Error: ${error.message}`);
     
-    if (data.user) {
-      await supabase.from('profiles').insert([
-        { id: data.user.id, email: email, role: 'user' }
-      ]);
-    }
     alert('Registration successful! Please sign in.');
     window.toggleAuthMode();
   } else {
@@ -353,7 +360,7 @@ async function handleIntakeSubmit(e) {
 async function loadTickets() {
   const tbody = document.getElementById('tickets-table-body');
   if (!tbody) return;
-  tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">Loading job cards...</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="5" class="empty">Loading job cards...</td></tr>`;
 
   const { data: tickets, error } = await supabase
     .from('job_cards')
@@ -361,20 +368,20 @@ async function loadTickets() {
     .order('created_at', { ascending: false });
 
   if (error || !tickets || tickets.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">No active job cards found.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">No active job cards found.</td></tr>`;
     return;
   }
 
   tbody.innerHTML = tickets.map(t => `
-    <tr class="hover:bg-slate-50">
-      <td class="p-3 font-mono font-bold text-xs">#${t.id.slice(0, 8)}</td>
-      <td class="p-3">${t.customers?.full_name || 'N/A'}</td>
-      <td class="p-3">${t.devices?.device_type || ''} - ${t.devices?.model || ''}</td>
-      <td class="p-3">
-        <span class="px-2 py-1 rounded text-xs font-semibold ${getStatusBadgeClass(t.status)}">${t.status}</span>
+    <tr>
+      <td data-label="Ticket" class="mono">#${t.id.slice(0, 8)}</td>
+      <td data-label="Customer">${escapeHtml(t.customers?.full_name || 'N/A')}</td>
+      <td data-label="Device">${escapeHtml(t.devices?.device_type)} ${escapeHtml(t.devices?.model)}</td>
+      <td data-label="Status">
+        <span class="badge ${getStatusBadgeClass(t.status)}">${t.status}</span>
       </td>
-      <td class="p-3">
-        <select onchange="updateTicketStatus('${t.id}', this.value)" class="border rounded p-1 text-xs">
+      <td data-label="Update">
+        <select aria-label="Update status" onchange="updateTicketStatus('${t.id}', this.value)">
           <option value="Received" ${t.status === 'Received' ? 'selected' : ''}>Received</option>
           <option value="Diagnosed" ${t.status === 'Diagnosed' ? 'selected' : ''}>Diagnosed</option>
           <option value="In Repair" ${t.status === 'In Repair' ? 'selected' : ''}>In Repair</option>
@@ -394,23 +401,18 @@ window.updateTicketStatus = async function(ticketId, newStatus) {
     .eq('id', ticketId);
 
   if (error) alert(`Failed to update status: ${error.message}`);
+  else loadTickets();
 };
 
 function getStatusBadgeClass(status) {
-  switch (status) {
-    case 'Received': return 'bg-slate-100 text-slate-700';
-    case 'Diagnosed': return 'bg-blue-100 text-blue-800';
-    case 'In Repair': return 'bg-purple-100 text-purple-800';
-    case 'Quality Testing': return 'bg-yellow-100 text-yellow-800';
-    case 'Ready': return 'bg-green-100 text-green-800';
-    default: return 'bg-slate-200 text-slate-800';
-  }
+  const map = { 'Diagnosed': 'blue', 'In Repair': 'purple', 'Quality Testing': 'yellow', 'Ready': 'green' };
+  return map[status] || '';
 }
 
 async function loadInventory() {
   const tbody = document.getElementById('inventory-table-body');
   if (!tbody) return;
-  tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">Loading inventory...</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="5" class="empty">Loading inventory...</td></tr>`;
 
   const { data: items, error } = await supabase
     .from('inventory')
@@ -418,24 +420,21 @@ async function loadInventory() {
     .order('item_name', { ascending: true });
 
   if (error || !items || items.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">No inventory items cataloged.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">No inventory items cataloged.</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = items.map(item => `
-    <tr class="hover:bg-slate-50">
-      <td class="p-3 font-semibold">${item.item_name}</td>
-      <td class="p-3 text-xs text-slate-600">${item.compatible_devices || 'Universal'}</td>
-      <td class="p-3 font-mono">${item.stock_quantity}</td>
-      <td class="p-3 font-mono">${Number(item.selling_price).toLocaleString()}</td>
-      <td class="p-3">
-        ${item.stock_quantity <= item.reorder_level 
-          ? `<span class="px-2 py-0.5 rounded text-[10px] bg-red-100 text-red-700 font-bold uppercase">Low Stock</span>`
-          : `<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-100 text-emerald-700 font-bold uppercase">In Stock</span>`
-        }
-      </td>
-    </tr>
-  `).join('');
+  tbody.innerHTML = items.map(item => {
+    const low = item.stock_quantity <= item.reorder_level;
+    return `
+    <tr>
+      <td data-label="Item"><b>${escapeHtml(item.item_name)}</b></td>
+      <td data-label="Fits">${escapeHtml(item.compatible_devices || 'Universal')}</td>
+      <td data-label="In stock">${Number(item.stock_quantity)}</td>
+      <td data-label="Price (KES)">${Number(item.selling_price).toLocaleString()}</td>
+      <td data-label="Status"><span class="badge ${low ? 'red' : 'green'}">${low ? 'Low stock' : 'In stock'}</span></td>
+    </tr>`;
+  }).join('');
 }
 
 async function loadBillingTickets() {
@@ -491,7 +490,7 @@ function renderCharts() {
           tension: 0.3
         }]
       },
-      options: { responsive: true, plugins: { legend: { display: false } } }
+      options: { maintainAspectRatio: false, plugins: { legend: { display: false } } }
     });
   }
 
@@ -507,7 +506,7 @@ function renderCharts() {
           backgroundColor: ['#7C3AED', '#3B82F6', '#10B981', '#F59E0B', '#64748B']
         }]
       },
-      options: { responsive: true }
+      options: { maintainAspectRatio: false }
     });
   }
 }

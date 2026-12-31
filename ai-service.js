@@ -1,70 +1,48 @@
-const GEMINI_API_KEY = 'key';
-const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${GEMINI_API_KEY}`;
+import { supabase } from './supabaseClient.js';
 
-/**
- * Sends device parameters and symptoms to Google Gemini API
- * @param {string} deviceType - Category of device (e.g. Laptop, Smartphone, Desktop PC)
- * @param {string} symptoms - Observed behavioral anomalies or error codes
- * @returns {Promise<string>} Formatted HTML string containing diagnostic analysis
- */
+export const escapeHtml = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
 export async function runDiagnosticAnalysis(deviceType, symptoms) {
-  const promptText = `
-You are an expert hardware and software diagnostic system for electronic repair technicians.
-Analyze the following fault case:
+  const { data, error } = await supabase.functions.invoke('diagnose', {
+    body: { deviceType, symptoms },
+  });
 
-Device Type: ${deviceType}
-Observed Symptoms / Error Codes: ${symptoms}
+  if (!error && data?.causes) return { html: render(data), demo: false };
 
-Please provide a structured diagnostic response formatted in clean HTML (do not include Markdown block backticks \`\`\`html):
-1. <h4>Probable Root Causes & Confidence Scores</h4>
-   - List 2 to 3 top estimated failure modes with estimated confidence percentages (e.g., "PMIC Power Rail Short Circuit - 75% Confidence").
-2. <h4>Step-by-Step Diagnostic Verification</h4>
-   - Provide explicit voltage/signal check points or software checks to confirm the fault.
-3. <h4>Recommended Repair Procedure</h4>
-   - Outline clear repair or component replacement steps.
-4. <h4>Required Tools & Spare Parts</h4>
-   - List essential replacement parts and diagnostic equipment needed.
-`;
+  // Keeps the app usable if the AI isn't connected or the free quota runs out
+  console.warn('AI unavailable:', error);
+  const note = '<p class="notice">Demo result. The live AI is not reachable, so this is a generic sample and not a diagnosis of your symptoms.</p>';
+  return { html: note + render(sample(deviceType)), demo: true };
+}
 
-  const requestBody = {
-    contents: [
-      {
-        parts: [
-          { text: promptText }
-        ]
-      }
-    ]
+function render({ causes = [], checks = [], repair = [], parts = [] }) {
+  const items = (arr) => arr.map((x) => `<li>${escapeHtml(x)}</li>`).join('');
+  const bars = causes.map((c) => {
+    const pct = Math.min(100, Math.max(0, Number(c.confidence) || 0));
+    return `<div class="cause">
+      <div><span>${escapeHtml(c.title)}</span><b>${pct}%</b></div>
+      <i style="--pct:${pct}%"></i>
+    </div>`;
+  }).join('');
+
+  return `<h4>Likely causes</h4>${bars}
+    <h4>How to confirm</h4><ol>${items(checks)}</ol>
+    <h4>Repair</h4><ol>${items(repair)}</ol>
+    <h4>Tools and parts</h4><ul>${items(parts)}</ul>`;
+}
+
+function sample(deviceType) {
+  const phone = deviceType === 'Smartphone';
+  return {
+    causes: [
+      { title: 'Power delivery fault', confidence: 60 },
+      { title: phone ? 'Degraded battery' : 'Faulty RAM or storage', confidence: 25 },
+      { title: 'Software or firmware corruption', confidence: 15 },
+    ],
+    checks: ['Test with a known-good charger.', 'Inspect the port and board for damage or corrosion.', 'Boot into safe or recovery mode.'],
+    repair: ['Back up data if the device boots.', 'Replace the confirmed faulty part.', 'Retest under load.'],
+    parts: ['Multimeter', 'Precision screwdriver set', phone ? 'Replacement battery' : 'Spare RAM module'],
   };
-
-  try {
-    const response = await fetch(GEMINI_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(requestBody)
-    });
-
-    if (!response.ok) {
-      const errData = await response.json();
-      throw new Error(errData.error?.message || `HTTP Error ${response.status}`);
-    }
-
-    const data = await response.json();
-    const generatedText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-
-    if (!generatedText) {
-      throw new Error('No diagnostic content returned from AI API.');
-    }
-
-    // Clean any accidental markdown code wrappers if returned by API
-    return generatedText
-      .replace(/^```html\s*/i, '')
-      .replace(/```\s*$/, '')
-      .trim();
-
-  } catch (err) {
-    console.error('Gemini API Diagnostic Error:', err);
-    throw err;
-  }
 }
