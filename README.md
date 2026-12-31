@@ -11,14 +11,15 @@ AI-powered device diagnostics and repair workshop manager.
 CLI instead:
 
     npx supabase login
-    npx supabase secrets set GEMINI_API_KEY=your_key --project-ref rvyosbghuyqhnmerkmdb
-    npx supabase functions deploy diagnose --no-verify-jwt --project-ref rvyosbghuyqhnmerkmdb
+    npx supabase secrets set GEMINI_API_KEY=your_key --project-ref zjyrcnfmbcttxutfrarb
+    npx supabase functions deploy diagnose --no-verify-jwt --project-ref zjyrcnfmbcttxutfrarb
 
 ## Database
-Run `schema.sql` (first time only), then `security-fix.sql`.
-To make yourself admin:
+Run `setup.sql` once. Sign up in the app, then make yourself admin:
 
     update public.profiles set role = 'admin' where email = 'you@example.com';
+
+Approve a technician the same way with `role = 'staff'`.
 
 ## Run locally
     npx serve .
